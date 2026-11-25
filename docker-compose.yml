@@ -1,0 +1,21 @@
+services:
+  eventhub:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: eventhub-app:latest
+    container_name: eventhub-container
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DB_PATH=/usr/src/app/database/data/eventhub.sqlite
+      - SEED_DEMO_DATA=false
+    volumes:
+      - eventhub_sqlite_data:/usr/src/app/database/data
+    restart: unless-stopped
+
+volumes:
+  eventhub_sqlite_data:
+    name: eventhub_sqlite_data

@@ -1,0 +1,32 @@
+{
+  "name": "event-registration-system",
+  "version": "1.0.0",
+  "description": "EventHub — College DevOps Laboratory Event Registration System with Express, SQLite, Docker, and GitHub Actions CI/CD",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "jest --runInBand --detectOpenHandles",
+    "seed": "node database/seed.js"
+  },
+  "keywords": [
+    "eventhub",
+    "event-registration",
+    "devops",
+    "express",
+    "sqlite",
+    "docker",
+    "github-actions"
+  ],
+  "author": "Prathamesh Barbole",
+  "license": "MIT",
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "sqlite3": "^5.1.7"
+  },
+  "devDependencies": {
+    "jest": "^29.7.0",
+    "supertest": "^7.0.0"
+  }
+}
