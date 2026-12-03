@@ -2,57 +2,90 @@ name: EventHub CI/CD Pipeline
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+    tags: ['v*']
   pull_request:
-    branches:
-      - main
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/eventhub
 
 jobs:
-  test:
-    name: Automated Unit & Integration Tests
+  lint:
+    name: Lint (ESLint)
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository source code
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
 
-      - name: Install dependencies cleanly
-        run: npm ci
-
-      - name: Run automated Jest & Supertest suite
+  test:
+    name: Test & Coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - name: Run Jest + Supertest with coverage
         env:
           NODE_ENV: test
           DB_PATH: ':memory:'
-        run: npm test
+        run: npm run test:coverage
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: coverage/
+
+  security-audit:
+    name: Dependency Security Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm ci
+      - name: npm audit (production deps, fail on high/critical)
+        run: npm audit --omit=dev --audit-level=high
 
   docker-build:
-    name: Build & Verify Docker Image
-    needs: test
+    name: Build, Scan & Smoke-test Image
+    needs: [lint, test, security-audit]
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository source code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Build image
+        run: docker build --build-arg GIT_SHA=${{ github.sha }} -t eventhub-app:ci .
 
-      - name: Build EventHub Docker image
-        run: docker build -t eventhub-app:${{ github.sha }} -t eventhub-app:latest .
+      - name: Trivy vulnerability scan (fail on CRITICAL)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: eventhub-app:ci
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
 
-      - name: Verify Docker image container health
+      - name: Smoke-test container
         run: |
-          docker run -d --name eventhub-ci-test -p 3000:3000 eventhub-app:latest
+          docker run -d --name eventhub-ci-test -p 3000:3000 eventhub-app:ci
           for i in $(seq 1 15); do
-            if curl -fsS http://localhost:3000/api/health; then
-              echo "Container health check passed!"
+            if curl -fsS http://localhost:3000/api/health && curl -fsS http://localhost:3000/metrics | grep -q eventhub_; then
+              echo "Container health + metrics checks passed"
               docker rm -f eventhub-ci-test
               exit 0
             fi
@@ -61,3 +94,62 @@ jobs:
           docker logs eventhub-ci-test
           docker rm -f eventhub-ci-test
           exit 1
+
+  publish:
+    name: Publish Image to GHCR
+    if: github.event_name != 'pull_request'
+    needs: docker-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=sha
+            type=ref,event=tag
+            type=raw,value=latest,enable={{is_default_branch}}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          build-args: GIT_SHA=${{ github.sha }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy to Server (CD)
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: publish
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy over SSH (skipped when secrets are not configured)
+        env:
+          SSH_HOST: ${{ secrets.DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          if [ -z "$SSH_HOST" ] || [ -z "$SSH_KEY" ]; then
+            echo "Deployment secrets not configured - skipping remote deploy."
+            echo "Image published: ${IMAGE_NAME}:sha-${GITHUB_SHA::7}"
+            exit 0
+          fi
+          mkdir -p ~/.ssh
+          echo "$SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts
+          scp docker-compose.yml scripts/deploy.sh "$SSH_USER@$SSH_HOST:~/eventhub/"
+          ssh "$SSH_USER@$SSH_HOST" "cd ~/eventhub && EVENTHUB_IMAGE=${IMAGE_NAME}:sha-${GITHUB_SHA::7} bash deploy.sh"

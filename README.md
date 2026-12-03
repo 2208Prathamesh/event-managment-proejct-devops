@@ -2,6 +2,8 @@
 
 EventHub is a full-stack web-based Event Registration and Management System built with **Node.js**, **Express.js**, **SQLite**, and **Vanilla HTML5/CSS3/JavaScript**, paired with an automated **GitHub Actions CI/CD verification pipeline** and **Docker Compose** containerization with persistent SQLite volume storage.
 
+> **DevOps final project:** full CI/CD pipeline (lint, test, security scan, Docker, GHCR publish, deploy, Prometheus/Grafana monitoring) is documented in [DEVOPS.md](DEVOPS.md).
+
 ---
 
 ## 1. Project Introduction
